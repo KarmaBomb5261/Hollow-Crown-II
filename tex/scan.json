@@ -1,0 +1,62 @@
+{
+ "grass": {
+  "src": "Poly Haven: leafy_grass",
+  "avgR": 0.685
+ },
+ "tdirt": {
+  "src": "Poly Haven: asphalt_02",
+  "avgR": 0.77
+ },
+ "trock": {
+  "src": "Poly Haven: rock_face",
+  "avgR": 0.835
+ },
+ "sand": {
+  "src": "Poly Haven: sand_01",
+  "avgR": 0.989
+ },
+ "stone": {
+  "src": "Poly Haven: concrete_wall_007",
+  "avgR": 0.774
+ },
+ "plaster": {
+  "src": "Poly Haven: plastered_wall_02",
+  "avgR": 0.907
+ },
+ "plank": {
+  "src": "Poly Haven: old_planks_02",
+  "avgR": 0.674
+ },
+ "thatch": {
+  "src": "Poly Haven: corrugated_iron_02",
+  "avgR": 0.521
+ },
+ "shingle": {
+  "src": "Poly Haven: grey_roof_tiles",
+  "avgR": 0.518
+ },
+ "brick": {
+  "src": "Poly Haven: red_brick_03",
+  "avgR": 0.532
+ },
+ "bark": {
+  "src": "Poly Haven: bark_brown_02",
+  "avgR": 0.902
+ },
+ "leather": {
+  "src": "Poly Haven: fabric_leather_02",
+  "avgR": 0.461
+ },
+ "cloth": {
+  "src": "Poly Haven: denim_fabric",
+  "avgR": 0.813
+ },
+ "mudbrick": {
+  "src": "Poly Haven: sandstone_brick_wall_01",
+  "avgR": 0.872
+ },
+ "pave": {
+  "src": "Poly Haven: concrete_pavement",
+  "avgR": 0.862
+ }
+}
