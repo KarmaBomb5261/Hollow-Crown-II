@@ -37,6 +37,10 @@ Then open <http://localhost:8000>. You need an internet connection, because thre
 | C, X | Sneak, dodge |
 | Tab, M, N | Tablet, world map, local map |
 
+## Graphics settings
+
+Open the tablet, then Options. Low, Medium and High change how sharp and detailed the picture is, and on every level the picture softens for a while if the game slows down. Soft shading, which darkens corners and the ground under cars, is a separate switch and starts off.
+
 ## Where things are
 
 | File | What it holds |
@@ -50,7 +54,7 @@ Then open <http://localhost:8000>. You need an internet connection, because thre
 | `items.js`, `arms.js`, `guns.js`, `mods.js`, `alchemy.js`, `content.js` | Gear, guns, vehicles, implants and guilds |
 | `skills.js` | Skills, perks, races, backgrounds and gods |
 | `bestiary.js`, `roster.js`, `models.js`, `kit.js` | Creatures and models |
-| `engine.js`, `textures.js`, `assets.js`, `sounds.js`, `icons.js`, `tablet.js` | Rendering, sound and interface |
+| `engine.js`, `lod.js`, `textures.js`, `assets.js`, `sounds.js`, `icons.js`, `tablet.js` | Rendering, sound and interface |
 | `models/`, `tex/` | 3D models and surface textures |
 
 ## Credits

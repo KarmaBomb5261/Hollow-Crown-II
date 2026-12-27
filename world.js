@@ -11,6 +11,7 @@ import './quests2.js';
 import { INGREDIENTS, PLANTS } from './alchemy.js';
 import * as RG from './regions.js';
 import * as CY from './city.js';
+import { flatten as mergeStill } from './lod.js';
 import * as K from './kit.js';
 import { cameraPole } from './mods.js';
 const THREE = E.THREE, { clamp, lerp, smooth, fbm, hash, rng } = E;
@@ -537,7 +538,7 @@ function buildTown(P, scene) {
   for (const n of P.npcs) { const m = M.buildRace(n.def.race, M.personLook(n.def.id, n.def.race, npcGender(n.def))); n.mesh.add(m); }
   tileUV(group, 0.3);
   group.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
-  scene.add(group); for (const n of P.npcs) scene.add(n.mesh); P.built = true;
+  mergeStill(group, [P.flame]); scene.add(group); for (const n of P.npcs) scene.add(n.mesh); P.built = true;
 }
 
 // ---------- places to explore ----------
@@ -564,7 +565,7 @@ export function makePlaces(scene) {
     // Build decorations for places within reach; drop those far behind.
     update(px, pz) {
       for (const p of POIS) { if (p.core) continue; const d = Math.hypot(p.x - px, p.z - pz), has = live.get(p.id);
-        if (d < 500 && !has) { const g = poiDecor(p); scene.add(g); const o = { p, g, chest: g.userData.chest, cam: g.userData.cam, door: g.userData.door, flame: g.userData.flame, orb: g.userData.orb, circles: [] };
+        if (d < 500 && !has) { const g = poiDecor(p); mergeStill(g); scene.add(g); const o = { p, g, chest: g.userData.chest, cam: g.userData.cam, door: g.userData.door, flame: g.userData.flame, orb: g.userData.orb, circles: [] };
           if (o.chest) addCircle(o.chest.position.x, o.chest.position.z, 0.7, o.circles); if (p.kind === 'tower') addCircle(p.x, p.z, 3.8, o.circles); if (p.kind === 'shrine') addCircle(p.x, p.z, 1.7, o.circles);
           live.set(p.id, o); }
         else if (d > 620 && has) { scene.remove(has.g); has.g.traverse(o => { if (o.isInstancedMesh) o.dispose(); o.geometry?.dispose(); }); removeCircles(has.circles); live.delete(p.id); } }
@@ -626,6 +627,8 @@ export function buildWorld(scene, { touch = false } = {}) {
   for (const c of CAMPS) { if (c.types[0] === 'coatl') continue; const [x, z] = spotNear(c.x, c.z, 6, cr); const ch = M.chest(); ch.position.set(x, H(x, z), z); ch.rotation.y = cr() * 6; scene.add(ch); out.chests.push({ mesh: ch, pos: ch.position, lvl: 1, open: false, camp: c.name }); }
   // Regional towns: laid out now (people and stations have places), built when you come near.
   for (const [k, T] of Object.entries(TOWNS)) { if (['harrowmere', 'ravensholm', 'karumsahr'].includes(k)) continue; out.townPlans.push(planTown(k, T, out)); }
+  // everything put up so far that never moves is drawn in as few pieces as possible
+  { const alive = new Set([...out.npcs.map(n => n.mesh), ...out.chests.map(c => c.mesh), out.stream.group]); for (const o of [...scene.children]) if (o.isGroup && !alive.has(o) && !o.userData.parts) mergeStill(o, [out.fire.flame, ...out.fires.map(f => f.flame)]); }
   out.updateTowns = (px, pz) => { for (const P of out.townPlans) { const d = Math.hypot(P.T.x - px, P.T.z - pz); if (!P.built && d < 900) buildTown(P, scene); if (P.built) { const v = d < 1300; if (P.group.visible !== v) { P.group.visible = v; for (const n of P.npcs) n.mesh.visible = v; } } } };
   return out;
 }
@@ -651,6 +654,7 @@ function buildCoreTowns(scene, out, _st, vilB = []) {
   st(KS, 'cauldron', K.chemBench(), -10, 4);
   const ens = M.shrine(0x60c0ff); ens.scale.setScalar(0.6); st(KS, 'enchant', ens, 12, -9);
   for (const [k, list] of Object.entries(core)) assignHomes(k, cT[k], list, out);
-  { const fg = new THREE.Group(); TOWNS.harrowmere.fortR = 43; fortPlan(TOWNS.harrowmere, VIL.x, VIL.z); buildFort(TOWNS.harrowmere, fg); TOWNS.karumsahr.fortR = 33; buildFort(TOWNS.karumsahr, fg); TOWNS.ravensholm.fortR = 33; buildFort(TOWNS.ravensholm, fg); scene.add(fg); }
+  TOWNS.harrowmere.fortR = 43; fortPlan(TOWNS.harrowmere, VIL.x, VIL.z); TOWNS.karumsahr.fortR = 33; TOWNS.ravensholm.fortR = 33;
+  for (const k of ['harrowmere', 'karumsahr', 'ravensholm']) { const fg = new THREE.Group(); buildFort(TOWNS[k], fg); mergeStill(fg); scene.add(fg); }
 }
 export { POIS, DUNGEONS };

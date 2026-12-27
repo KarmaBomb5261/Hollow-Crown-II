@@ -11,7 +11,7 @@ const THREE = E.THREE, { clamp, smooth, fbm, hash, rng } = E;
 export const BLOCK = 64;                       // street to street, metres
 export const ROAD = 5.5, WALK = 9;             // half the roadway, and where the sidewalk ends, from a street's centre line
 const N = 128, HALF_N = N / 2;                 // the block table covers the whole 8 km world
-export const uni = { uNight: { value: 0 }, uTime: { value: 0 }, uBlocks: { value: null } };
+export const uni = { uNight: { value: 0 }, uTime: { value: 0 }, uWet: { value: 0 }, uBlocks: { value: null } };
 
 // How built-up each district is (0 to 1), and which facades it favours:
 // 0 brick, 1 concrete, 2 glass, 3 painted plaster, 4 corrugated steel, 5 sandstone.
@@ -147,7 +147,7 @@ float band(float x, float a, float b, float w) { return smoothstep(a - w, a + w,
   wall *= diffuseColor.rgb * 1.6;
   if (!side) wall = texture2D(tConc, t * 0.2).rgb * (flag > 0.5 && flag < 1.5 ? diffuseColor.rgb : vec3(0.42, 0.42, 0.44));
   else if (flag < 0.5 || flag > 1.5) {
-    float side4 = vLN.x * 3.0 + vLN.z * 7.0, bw = st == 2 ? 1.6 : st == 0 ? 2.7 : st == 4 ? 5.0 : 2.3, fh = 3.4, n = max(1.0, floor((width - 0.8) / bw)), gh = 4.2;
+    float side4 = floor(vLN.x * 3.0 + vLN.z * 7.0 + 0.5), bw = st == 2 ? 1.6 : st == 0 ? 2.7 : st == 4 ? 5.0 : 2.3, fh = 3.4, n = max(1.0, floor((width - 0.8) / bw)), gh = 4.2;
     float uu = (u - 0.4) / (width - 0.8) * n; vec2 fw = vec2(fwidth(uu), fwidth(v / fh)) + 1e-4;
     float ground = step(v, gh);
     if (v > gh && u > 0.4 && u < width - 0.4 && v < vDim.y - base - 1.0) {
@@ -171,10 +171,10 @@ float band(float x, float a, float b, float w) { return smoothstep(a - w, a + w,
       float frame = band(abs(bf * wm - wm * 0.5), 0.6, 0.72, 0.01) * step(v, 2.7);
       wall *= 0.75; float g = max(glass, door) * (1.0 - frame) * open;
       float hue = fract(hs * 7.13); vec3 sign = 0.5 + 0.5 * cos(6.2832 * (hue + vec3(0.0, 0.33, 0.67)));
-      gWin = g; gLit = g * (0.25 + 0.75 * uNight) * (0.4 + 0.6 * smoothstep(0.0, 2.6, v)); gGlow = mix(vec3(1.0, 0.8, 0.55), sign, 0.18);
+      gWin = g; gLit = g * (0.25 + 0.45 * uNight) * (0.4 + 0.6 * smoothstep(0.0, 2.6, v)); gGlow = mix(vec3(1.0, 0.8, 0.55), sign, 0.18);
       float sb = band(bf * wm, 0.3, wm - 0.3, 0.02) * band(v, 3.15, 3.85, 0.02) * open; wall = mix(wall, sign * 0.16 + 0.02, sb);
       float tx = band(v, 3.35, 3.65, 0.03) * band(bf * wm, wm * 0.2, wm * 0.8, 0.05) * step(0.35, h21(vec2(floor(bf * wm * 4.0), hs * 91.0))); // lettering, from a distance
-      if (sb * tx > 0.1) { gLit = (0.35 + 0.65 * uNight) * tx; gGlow = sign * 1.6; }
+      if (sb * tx > 0.1) { gLit = (0.35 + 1.5 * uNight) * tx; gGlow = sign * 1.6; }
       if (open < 0.5) { float sh = band(bf * wm, 0.35, wm - 0.35, 0.02) * band(v, 0.0, 2.9, 0.02); wall = mix(wall, vec3(0.16) * (0.7 + 0.3 * sin(v * 40.0)), sh * step(0.12, hs)); } // rolled-down shutters
     }
     wall *= 0.72 + 0.28 * smoothstep(0.0, 9.0, v); // grime and shade toward the street
@@ -184,7 +184,7 @@ float band(float x, float a, float b, float w) { return smoothstep(a - w, a + w,
   vec3 pane = st == 2 ? diffuseColor.rgb * 0.28 : vec3(0.05, 0.065, 0.08);
   diffuseColor.rgb = mix(wall, pane, gWin); gRgh = mix(st == 2 ? 0.45 : 0.88, 0.1, gWin); }`)
       .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = gRgh;')
-      .replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance += gGlow * gLit * 1.15;');
+      .replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance += gGlow * gLit * (1.15 + 0.35 * uNight);');
   };
   m.customProgramCacheKey = () => 'city-facade-1';
   return m;
@@ -348,9 +348,24 @@ export function makeCity(scene, { touch = false } = {}) {
 
 // GLSL for the terrain: streets, sidewalks, crossings and paved lots drawn on the ground of built blocks.
 export const GROUND_GLSL = `
-uniform sampler2D uBlocks; uniform float uNight; varying float vRd;
+uniform sampler2D uBlocks; uniform float uNight, uWet, uTime; varying float vRd;
 float blk(vec2 b) { return texture2D(uBlocks, (b + 64.5) / 128.0).r; }
-float bnd(float x, float a, float b, float w) { return smoothstep(a - w, a + w, x) * (1.0 - smoothstep(b - w, b + w, x)); }`;
+float bnd(float x, float a, float b, float w) { return smoothstep(a - w, a + w, x) * (1.0 - smoothstep(b - w, b + w, x)); }
+float rh(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+float rn(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(rh(i), rh(i + vec2(1, 0)), f.x), mix(rh(i + vec2(0, 1)), rh(i + 1.0), f.x), f.y); }
+// Rain on the streets: what a wet road would mirror is worked out from the street plan (lit windows, shop signs and lamps
+// along both sides), not from a second drawing of the scene. lat is metres from the middle of the street, al along it.
+vec3 mirrored(float lat, float al, vec2 blkL, bool alongZ, vec3 V, float wob) {
+  float rl = alongZ ? V.x : V.z, ra = alongZ ? V.z : V.x, up = max(-V.y, 0.004); vec3 c = vec3(0.0);
+  float sd = rl < 0.0 ? -1.0 : 1.0, t = (sd * 11.0 - lat) / (sd * max(abs(rl), 0.002)), h = t * up, a = al + ra * t + wob * 0.8;
+  if (h < 46.0 && t < 260.0) { float cell = floor(a / 64.0), e = a - cell * 64.0; e = min(e, 64.0 - e); vec2 nb = alongZ ? vec2(blkL.x + (sd < 0.0 ? -1.0 : 0.0), cell) : vec2(cell, blkL.y + (sd < 0.0 ? -1.0 : 0.0)); float m = blk(nb);
+    if (m > 0.6 && m < 2.5 && e > 10.0) { vec2 id = vec2(floor(a / 2.6), floor(h / 3.4)), f = vec2(fract(a / 2.6), fract(h / 3.4)); float z = rh(id + nb * 7.3), w = smoothstep(0.02, 0.3, f.x) * (1.0 - smoothstep(0.7, 0.98, f.x)) * smoothstep(0.0, 0.3, f.y) * (1.0 - smoothstep(0.7, 1.0, f.y));
+      vec3 warm = z > 0.93 ? vec3(0.4, 0.75, 1.0) : vec3(1.0, 0.68, 0.36); c += warm * step(0.66, z) * w * 0.8 * step(4.0, h);
+      float shop = floor(a / 7.0), hu = rh(vec2(shop, nb.x + nb.y * 3.0)), sf = fract(a / 7.0); vec3 neon = vec3(0.45, 0.32, 0.2) + 0.26 * cos(6.2832 * (hu * 5.13 + vec3(0.0, 0.33, 0.67)));
+      c += (neon * 2.6 * exp(-(h - 3.6) * (h - 3.6) * 0.5) + vec3(1.0, 0.75, 0.45) * 0.5 * step(h, 3.0)) * step(0.3, hu) * smoothstep(0.03, 0.2, sf) * (1.0 - smoothstep(0.8, 0.97, sf)); }
+    c *= exp(-t * 0.009); }
+  float tl = 6.25 / up; if (tl < 260.0) { vec2 p = vec2(lat + rl * tl + wob * 0.6, al + ra * tl), g = vec2(p.x < 0.0 ? -4.3 : 4.3, floor(p.y / 32.0) * 32.0 + 16.0), d = p - g, dir = normalize(vec2(rl, ra) + 1e-5); float pr = d.x * dir.y - d.y * dir.x, pa = dot(d, dir); c += vec3(1.0, 0.74, 0.42) * 3.0 * exp(-pr * pr * 2.2 - pa * pa * 0.02) * exp(-tl * 0.008); }
+  return c * uNight; }`;
 export const GROUND_APPLY = `
 { vec2 wp = vWP.xz, b = floor(wp / 64.0), f = wp - b * 64.0, s = step(32.0, f), e = min(f, 64.0 - f); vec2 nb = s * 2.0 - 1.0;
   float me = blk(b), nx = blk(b + vec2(nb.x, 0.0)), nz = blk(b + vec2(0.0, nb.y)), nd = blk(b + nb);
@@ -374,6 +389,10 @@ export const GROUND_APPLY = `
     float steep = smoothstep(0.35, 0.6, 1.0 - vWN.y); diffuseColor.rgb = mix(c, diffuseColor.rgb, steep); gCity = (1.0 - steep) * (em < 9.0 ? 1.0 : 0.8);
     // pools of light under the street lamps
     float off = 5.0; vec2 q = vec2(ex < ez ? ex : ez, mod((ex < ez ? wp.y : wp.x) - 16.0 + 16.0, 32.0) - 16.0); float lp = em < 13.0 ? exp(-((q.x - off) * (q.x - off) + q.y * q.y) * 0.022) : 0.0; gLamp = lp * uNight;
-    gWet = road * 0.35; }
-  float hw = 1.0 - smoothstep(4.4 - px, 4.4 + px, vRd); if (hw > 0.01) { vec3 a = two(cDi, wp).rgb * 0.16; float el = bnd(vRd, 3.75, 3.9, px * 0.5) * (1.0 - smoothstep(0.3, 1.0, px)); a = mix(a, vec3(0.6), el * 0.8); diffuseColor.rgb = mix(diffuseColor.rgb, a, hw); gCity = max(gCity, hw); gWet = max(gWet, hw * 0.3); }
+    gWet = road * 0.35;
+    if (uWet > 0.01) { float pn = rn(wp * 0.17) * 0.65 + rn(wp * 0.61) * 0.35, pud = smoothstep(0.86 - 0.4 * uWet, 1.02 - 0.4 * uWet, pn) * uWet, flat_ = 1.0 - steep, wt = max(road, walk * 0.55) * flat_;
+      diffuseColor.rgb *= 1.0 - 0.38 * uWet * wt; gMir = wt * uWet * (0.55 + 0.45 * pud); vec3 V = normalize(vWP - cameraPosition); float fr = 0.1 + 0.9 * pow(1.0 - clamp(-V.y, 0.0, 1.0), 3.0);
+      bool az = ex < ez; vec2 lf = f - s * 64.0; float wob = (rn(wp * 3.0 + uTime * 0.6) - 0.5) * (1.6 - pud);
+      if (V.y < -0.004) gRef = mirrored(az ? lf.x : lf.y, az ? wp.y : wp.x, b + s, az, V, wob) * fr * gMir * gMir * 1.1; } }
+  float hw = 1.0 - smoothstep(4.4 - px, 4.4 + px, vRd); if (hw > 0.01) { vec3 a = two(cDi, wp).rgb * 0.16; float el = bnd(vRd, 3.75, 3.9, px * 0.5) * (1.0 - smoothstep(0.3, 1.0, px)); a = mix(a, vec3(0.6), el * 0.8); diffuseColor.rgb = mix(diffuseColor.rgb, a, hw); gCity = max(gCity, hw); gWet = max(gWet, hw * 0.3); diffuseColor.rgb *= 1.0 - 0.45 * uWet * hw; gMir = max(gMir, hw * uWet * 0.75); }
 }`;

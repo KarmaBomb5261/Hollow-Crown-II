@@ -4,7 +4,7 @@ import { surface } from './textures.js';
 import * as AS from './assets.js';
 import { Sky } from 'three/addons/objects/Sky.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { Pass, FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
@@ -152,7 +152,7 @@ export function terrainMaterial(ground = null) {
     sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>
 varying vec3 vWP; varying vec3 vWN;
 ${names.map(n => `uniform sampler2D c${n}; uniform sampler2D n${n};`).join('\n')}
-vec4 tW; vec3 tN; float gCity = 0.0, gLamp = 0.0, gWet = 0.0;
+vec4 tW; vec3 tN; float gCity = 0.0, gLamp = 0.0, gWet = 0.0, gMir = 0.0; vec3 gRef = vec3(0.0);
 ${ground?.glsl ?? ''}
 vec4 two(sampler2D t, vec2 p) { return mix(texture2D(t, p * 0.25), texture2D(t, p * 0.043), 0.35); }
 vec3 twoN(sampler2D t, vec2 p) { return (texture2D(t, p * 0.25).xyz * 2.0 - 1.0) * 0.7 + (texture2D(t, p * 0.043).xyz * 2.0 - 1.0) * 0.3; }`)
@@ -176,12 +176,12 @@ vec3 twoN(sampler2D t, vec2 p) { return (texture2D(t, p * 0.25).xyz * 2.0 - 1.0)
   float macro = 0.85 + 0.3 * texture2D(cGr, p * 0.007).g;
   diffuseColor.rgb *= tW.rgb * 1.55 * macro; }`)
       .replace('#include <color_fragment>', `#include <color_fragment>\n${ground?.apply ?? ''}`)
-      .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = mix(roughness, 0.55, gWet);')
-      .replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance += diffuseColor.rgb * vec3(1.0, 0.66, 0.36) * gLamp * 2.6;')
+      .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = mix(mix(roughness, 0.55, gWet), 0.09, gMir);')
+      .replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance += diffuseColor.rgb * vec3(1.0, 0.66, 0.36) * gLamp * 2.6 + gRef;')
       .replace('#include <normal_fragment_maps>', `
-{ vec3 nw = normalize(vWN + vec3(tN.x, 0.0, tN.y) * 0.9 * (1.0 - gCity * 0.8)); normal = normalize((viewMatrix * vec4(nw, 0.0)).xyz); }`);
+{ vec3 nw = normalize(vWN + vec3(tN.x, 0.0, tN.y) * 0.9 * (1.0 - gCity * 0.8) * (1.0 - gMir)); normal = normalize((viewMatrix * vec4(nw, 0.0)).xyz); }`);
   };
-  m.customProgramCacheKey = () => 'terrain-city-1';
+  m.customProgramCacheKey = () => 'terrain-city-2';
   return m;
 }
 
@@ -201,32 +201,61 @@ const GradeShader = {
   void main(){vec4 c=texture2D(tDiffuse,vUv);float l=dot(c.rgb,vec3(.299,.587,.114));c.rgb=mix(vec3(l),c.rgb,sat);
   c.r+=warm;c.b-=warm*.6;float d=distance(vUv,vec2(.5));c.rgb*=1.-vig*smoothstep(.35,.85,d);gl_FragColor=c;}`,
 };
-const SafeShader = {
-  uniforms: { tDiffuse: { value: null } },
-  vertexShader: 'varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
-  fragmentShader: `uniform sampler2D tDiffuse;varying vec2 vUv;
-  void main(){vec4 c=texture2D(tDiffuse,vUv);bool bad=!(c.r==c.r&&c.g==c.g&&c.b==c.b)||c.r>65000.||c.g>65000.||c.b>65000.;
-  if(bad)c=vec4(0.,0.,0.,1.);gl_FragColor=vec4(min(c.rgb,vec3(64.)),c.a);}`,
-};
+// Draws the scene once with smoothed edges, then hands the picture on. When soft shading is on, the depth of the same
+// picture is used to darken corners, the undersides of cars and where things meet the ground.
+const QUAD_V = 'varying vec2 vUv;void main(){vUv=uv;gl_Position=vec4(position.xy,0.,1.);}';
+const SHADE_F = `uniform sampler2D tDepth;uniform vec2 px;uniform mat4 pInv,pMat;varying vec2 vUv;
+vec3 at(vec2 u){u=(floor(u/px+.01)+.5)*px;vec4 p=pInv*vec4(vec3(u,texture2D(tDepth,u).x)*2.-1.,1.);return p.xyz/p.w;}
+void main(){vec3 p=at(vUv);if(-p.z>70.){gl_FragColor=vec4(1.);return;}
+  vec3 r=at(vUv+vec2(px.x,0.))-p,l=p-at(vUv-vec2(px.x,0.)),u=at(vUv+vec2(0.,px.y))-p,d=p-at(vUv-vec2(0.,px.y));
+  vec3 n=normalize(cross(abs(r.z)<abs(l.z)?r:l,abs(u.z)<abs(d.z)?u:d));
+  float a=6.2832*fract(52.9829189*fract(dot(floor(gl_FragCoord.xy),vec2(.06711056,.00583715)))),R=.9,o=0.,rs=min(.14,.5*R*pMat[1][1]/-p.z);
+  for(int i=0;i<12;i++){float f=(float(i)+.5)/12.,t=a+float(i)*2.39996;vec2 q=vUv+vec2(cos(t)*pMat[0][0]/pMat[1][1],sin(t))*rs*sqrt(f);
+    if(q.x<0.||q.y<0.||q.x>1.||q.y>1.)continue;vec3 v=at(q)-p;float d2=dot(v,v),h=dot(v,n)/sqrt(d2+1e-5);o+=max(0.,h-.12)*max(0.,1.-d2/(R*R));}
+  float k=clamp(1.-o*.27,0.,1.);gl_FragColor=vec4(mix(k*k,1.,max(smoothstep(45.,70.,-p.z),1.-smoothstep(.9,1.4,-p.z))));}`;
+const COPY_F = `uniform sampler2D tDiffuse,tShade,tDepth;uniform vec2 spx;uniform float shade,near,far;varying vec2 vUv;
+float z(vec2 u){float d=texture2D(tDepth,u).x*2.-1.;return 2.*near*far/(far+near-d*(far-near));}
+void main(){vec4 c=texture2D(tDiffuse,vUv);bool bad=!(c.r==c.r&&c.g==c.g&&c.b==c.b)||c.r>65000.||c.g>65000.||c.b>65000.;
+  if(bad)c=vec4(0.,0.,0.,1.);c.rgb=min(c.rgb,vec3(64.));
+  if(shade>.5){float z0=z(vUv),s=0.,w=1e-4;for(int x=-2;x<2;x++)for(int y=-2;y<2;y++){vec2 q=vUv+(vec2(x,y)+.5)*spx;float k=max(0.,1.-abs(z(q)-z0)/(.12+z0*.03));s+=texture2D(tShade,q).r*k;w+=k;}
+    float a=w>.01?s/w:1.;c.rgb*=mix(a,1.,smoothstep(1.5,5.,max(c.r,max(c.g,c.b))));}
+  gl_FragColor=c;}`;
+class ScenePass extends Pass {
+  constructor(scene, camera) { super(); this.scene = scene; this.camera = camera; this.samples = 4; this.shade = false; this.w = this.h = 2; this.rt = this.sh = null;
+    const mk = (f, u) => new THREE.ShaderMaterial({ uniforms: u, vertexShader: QUAD_V, fragmentShader: f, depthTest: false, depthWrite: false, toneMapped: false }), U = v => ({ value: v });
+    this.mS = mk(SHADE_F, { tDepth: U(null), px: U(new THREE.Vector2()), pInv: U(new THREE.Matrix4()), pMat: U(new THREE.Matrix4()) });
+    this.mC = mk(COPY_F, { tDiffuse: U(null), tShade: U(null), tDepth: U(null), spx: U(new THREE.Vector2()), shade: U(0), near: U(0.1), far: U(1000) }); this.quad = new FullScreenQuad(this.mC); }
+  free() { this.rt?.depthTexture?.dispose(); this.rt?.dispose(); this.sh?.dispose(); this.rt = this.sh = null; const C = this.mC.uniforms; C.tDiffuse.value = C.tShade.value = C.tDepth.value = this.mS.uniforms.tDepth.value = null; }
+  setSize(w, h) { this.w = Math.max(2, Math.floor(w)); this.h = Math.max(2, Math.floor(h)); this.free(); }
+  set(samples, shade) { if (samples === this.samples && shade === this.shade) return; this.samples = samples; this.shade = shade; this.free(); }
+  build(r) { const o = { type: THREE.HalfFloatType, samples: Math.min(this.samples, r.capabilities.maxSamples || 0) }; if (this.shade) { o.depthTexture = new THREE.DepthTexture(this.w, this.h, THREE.UnsignedIntType); o.depthTexture.format = THREE.DepthFormat; }
+    this.rt = new THREE.WebGLRenderTarget(this.w, this.h, o); if (this.shade) this.sh = new THREE.WebGLRenderTarget(Math.ceil(this.w / 2), Math.ceil(this.h / 2), { depthBuffer: false }); }
+  render(r, write) { if (!this.rt) this.build(r); const auto = r.autoClear, C = this.mC.uniforms, cam = this.camera; r.autoClear = true; r.setRenderTarget(this.rt); r.render(this.scene, cam);
+    if (this.shade) { const S = this.mS.uniforms; S.tDepth.value = this.rt.depthTexture; S.px.value.set(1 / this.w, 1 / this.h); S.pInv.value.copy(cam.projectionMatrixInverse); S.pMat.value.copy(cam.projectionMatrix); this.quad.material = this.mS; r.setRenderTarget(this.sh); this.quad.render(r); C.tShade.value = this.sh.texture; C.tDepth.value = this.rt.depthTexture; C.spx.value.set(1 / this.sh.width, 1 / this.sh.height); C.near.value = cam.near; C.far.value = cam.far; }
+    C.shade.value = this.shade ? 1 : 0; C.tDiffuse.value = this.rt.texture; this.quad.material = this.mC; r.setRenderTarget(this.renderToScreen ? null : write); this.quad.render(r); r.autoClear = auto; }
+}
 export function makePost(renderer, scene, camera, w, h) {
-  const composer = new EffectComposer(renderer);
-  composer.addPass(new RenderPass(scene, camera));
-  composer.addPass(new ShaderPass(SafeShader));
-  const bloom = new UnrealBloomPass(new THREE.Vector2(w, h), 0.4, 0.45, 3.0);
+  const composer = new EffectComposer(renderer), main = new ScenePass(scene, camera);
+  composer.addPass(main);
+  const bloom = new UnrealBloomPass(new THREE.Vector2(w, h), 0.4, 0.45, 3.0), size = bloom.setSize.bind(bloom); let half = 1; bloom.setSize = (W, H) => size(W * half, H * half);
   composer.addPass(bloom);
   composer.addPass(new OutputPass());
   const grade = new ShaderPass(GradeShader);
   composer.addPass(grade);
   composer.setSize(w, h);
-  return { composer, bloom, grade, setSize: (W, H) => composer.setSize(W, H) };
+  return { composer, bloom, grade, main, setSize: (W, H) => composer.setSize(W, H), setRatio: p => composer.setPixelRatio(p), glowSize: k => { half = k; },
+    // The neon glow: gentle by day, strong after dark. `n` runs from 0 (noon) to 1 (night).
+    night(n) { bloom.threshold = lerp(3, 1.05, n); bloom.strength = lerp(0.4, 0.55, n); bloom.radius = lerp(0.45, 0.5, n); grade.uniforms.warm.value = lerp(0.03, -0.012, n); } };
 }
 
 // ---------- sky, sun, clouds, stars ----------
 export function makeSkyRig(scene, renderer) {
-  const sky = new Sky(); sky.scale.setScalar(4000); scene.add(sky);
+  // After dark the sky is painted a deep blue, a little lighter where the lights of the city reach it.
+  const nightU = { uDark: { value: 0 } }, blue = k => { const m = k.material; m.uniforms.uDark = nightU.uDark; m.fragmentShader = 'uniform float uDark;\n' + m.fragmentShader.replace('gl_FragColor = vec4( retColor, 1.0 );', 'float hy = clamp(normalize(vWorldPosition - cameraPosition).y, 0.0, 1.0); gl_FragColor = vec4(mix(retColor, mix(vec3(0.042, 0.085, 0.18), vec3(0.006, 0.014, 0.04), pow(hy, 0.45)), uDark), 1.0);'); };
+  const sky = new Sky(); sky.scale.setScalar(4000); scene.add(sky); blue(sky);
   const su = sky.material.uniforms;
   su.turbidity.value = 2.2; su.rayleigh.value = 3.0; su.mieCoefficient.value = 0.003; su.mieDirectionalG.value = 0.85;
-  const envScene = new THREE.Scene(); const envSky = new Sky(); envSky.scale.setScalar(100); envScene.add(envSky);
+  const envScene = new THREE.Scene(); const envSky = new Sky(); envSky.scale.setScalar(100); envScene.add(envSky); blue(envSky);
   const pmrem = new THREE.PMREMGenerator(renderer); let envRT = null;
 
   const hemi = new THREE.HemisphereLight(0xcfe3ff, 0x5a5030, 1.1); scene.add(hemi);
@@ -246,7 +275,7 @@ export function makeSkyRig(scene, renderer) {
   const stars = new THREE.Points(sg, new THREE.PointsMaterial({ color: 0xffffff, size: 1.6, sizeAttenuation: false, transparent: true, fog: false, depthWrite: false }));
   scene.add(stars);
 
-  const dir = new THREE.Vector3(), fogDay = new THREE.Color(0x8fb2d8), fogDusk = new THREE.Color(0xd59a6a), fogNight = new THREE.Color(0x1a2a44), tmp = new THREE.Color();
+  const dir = new THREE.Vector3(), fogDay = new THREE.Color(0x8fb2d8), fogDusk = new THREE.Color(0xd59a6a), fogNight = new THREE.Color(0x18305c), tmp = new THREE.Color();
   const rig = {
     sky, sun, hemi, clouds, stars, dir, dayF: 1,
     // hour: 0..24. Sun rises in the east (+x), sets in the west.
@@ -256,7 +285,7 @@ export function makeSkyRig(scene, renderer) {
       if (opts.azimuth) dir.applyAxisAngle(new THREE.Vector3(0, 1, 0), opts.azimuth);
       su.sunPosition.value.copy(dir); envSky.material.uniforms.sunPosition.value.copy(dir);
       const dayF = smooth(-0.08, 0.25, dir.y), dusk = smooth(0.35, 0.02, Math.abs(dir.y)) * smooth(-0.12, 0.02, dir.y);
-      rig.dayF = dayF;
+      rig.dayF = dayF; nightU.uDark.value = 1 - smooth(-0.12, 0.03, dir.y);
       if (dir.y > -0.05) { sun.color.setHSL(0.1, 0.6, lerp(0.62, 0.92, smooth(0, 0.4, dir.y))); sun.intensity = 5.5 * smooth(-0.05, 0.12, dir.y); }
       else { sun.color.set(0xa8c4ff); sun.intensity = 2.6; } // moonlight: bright enough to find your way
       hemi.intensity = lerp(0.6, 1.05, dayF); hemi.color.setHSL(0.6, 0.45, lerp(0.58, 0.82, dayF));

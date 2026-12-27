@@ -7,6 +7,7 @@ import * as W from './world.js';
 import * as SK from './skills.js';
 import * as IT from './items.js';
 import { ENEMIES, bake } from './bestiary.js';
+import { figures, dropLow } from './lod.js';
 import * as AL from './alchemy.js';
 import * as TW from './towns.js';
 import * as CT from './content.js';
@@ -229,7 +230,7 @@ function nameFoe(e, name, mult = 2.4) { e.def = { ...e.def, name, hp: Math.round
 // Places come alive as you approach: their creatures spawn within ~230 m and are put away beyond ~400 m.
 const live = new Map();
 // Take a model out of the world and give its memory back. (Shapes other models still use are simply sent to the graphics card again; whole bodies are shared by everyone, so those stay.)
-function drop(...ms) { for (const m of ms) { if (!m) continue; scene.remove(m); m.traverse(o => { if (o.isSkinnedMesh) { o.skeleton.dispose(); if (o.skeleton.bones.length > 2) return; } else if (o.isInstancedMesh) o.dispose(); o.geometry?.dispose(); }); } }
+function drop(...ms) { for (const m of ms) { if (!m) continue; scene.remove(m); dropLow(m); m.traverse(o => { if (o.isSkinnedMesh) { o.skeleton.dispose(); if (o.skeleton.bones.length > 2) return; } else if (o.isInstancedMesh) o.dispose(); o.geometry?.dispose(); }); } }
 function removeEnemy(e) { const i = enemies.indexOf(e); if (i >= 0) enemies.splice(i, 1); drop(e.mesh); const ci = corpses.findIndex(c => c.e === e); if (ci >= 0) { if (corpses[ci].glow) scene.remove(corpses[ci].glow); corpses.splice(ci, 1); } if (targetE === e) targetE = null; }
 function poiCleared(p) { if (p.elder) { if (!S.elders?.[p.id]) return false; if (C()?.lvl >= SK.MAX_LEVEL) { const t = S.elderRe?.[p.id]; return t != null && nowT() - t < 7; } return true; } /* beaten elders return for a level 120 rematch once you reach 100, every 7 days */ const t = S.cleared[p.id]; if (t == null) return false; /* a camp you emptied comes back after 6 hours, not 3 days, while a kill quest still needs its creatures */ const lim = p.core ? 1 : (killNeed.size && p.types?.some(k => killNeed.has(p.region + ':' + k) || killNeed.has('*:' + k)) ? 0.25 : 3); return S.days + S.hour / 24 - t < lim; }
 let killNeed = new Set();
@@ -863,6 +864,9 @@ const wxMul = dtype => (dun ? 1 : wxNow().fx[dtype] ?? 1);
 let wxGloom = 0, wxRain = null, wxFlash = 0, wxBoltT = 5, wxShown = '';
 function rollWeather(rk) { const o = WX_ODDS[rk] || WX_ODDS.vale, tot = Object.values(o).reduce((a, b) => a + b, 0); let r = Math.random() * tot; for (const [k, w] of Object.entries(o)) { r -= w; if (r <= 0) return k; } return 'clear'; }
 function updateWeather(dt) {
+  // streets get wet within seconds of rain and take about a minute to dry
+  { const r = !dun && C() && S.wx ? WEATHER[S.wx.kind]?.drops : 0, u = CY.uni.uWet; u.value = r ? Math.min(1, u.value + dt / 12) : Math.max(0, u.value - dt / 60); }
+  post.night(dun ? 0 : Math.max(1 - (rig.dayF ?? 1), wxGloom * 0.45)); // indoors your own light is close by, so the glow stays gentle
   if (!C()) return; const rk = dun ? S.wx?.rk : RG.regionKeyAt(P.pos.x, P.pos.z); // indoors the weather outside just waits
   // Weather comes and goes at irregular times: short showers and storms (1 to 6 hours, most of them short), clear or
   // cloudy spells between them, and after rough weather it usually clears for a while. Crossing into a land only
@@ -875,7 +879,7 @@ function updateWeather(dt) {
   // grey skies: the gloom eases in and out so a change of weather rolls over rather than snapping
   wxGloom += ((dun ? 0 : 1 - w.sun) - wxGloom) * Math.min(1, dt * 0.5); const su = rig.sky.material.uniforms;
   su.turbidity.value = 2.2 + wxGloom * 14; su.rayleigh.value = 3 - wxGloom * 2.6; rig.hemi.intensity *= 1 - wxGloom * 0.1; renderer.toneMappingExposure = 0.5 * (1 - wxGloom * 0.16) * (1 + 0.4 * (1 - (rig.dayF ?? 1)));
-  if (w.fog > 1) scene.fog.color.lerp(new THREE.Color(w.sand ? 0xc8a878 : w.flakes ? 0xe0e4ea : 0x9aa0a8), Math.min(0.7, (w.fog - 1) / 5));
+  rig.stars.material.opacity *= 0.85 * (1 - Math.min(1, wxGloom * 1.6)); if (w.fog > 1) scene.fog.color.lerp(new THREE.Color(w.sand ? 0xc8a878 : w.flakes ? 0xe0e4ea : 0x9aa0a8), Math.min(0.7, (w.fog - 1) / 5));
   // falling rain or snow around the camera
   const want = (w.drops || w.flakes || w.sand) && !dun;
   if (want && !wxRain) { const n = TOUCH ? 900 : 2200, g = new THREE.BufferGeometry(), a = new Float32Array(n * 3); for (let i = 0; i < n * 3; i++) a[i] = (Math.random() - 0.5) * 60; g.setAttribute('position', new THREE.BufferAttribute(a, 3));
@@ -2015,6 +2019,8 @@ $('menu').addEventListener('click', e => {
   else if (a === 'optsound') { OPT.sound = OPT.sound === false; saveOpt(); SND.setOptions(OPT); renderUI(); }
   else if (a === 'optvoices') { OPT.voices = OPT.voices === false; saveOpt(); SND.setOptions(OPT); renderUI(); }
   else if (a === 'optautoloot') { OPT.autoLoot = OPT.autoLoot === false; saveOpt(); renderUI(); }
+  else if (a === 'optgfx') { if (GFX[arg]) { OPT.gfx = arg; saveOpt(); applyGfx(); renderUI(); } }
+  else if (a === 'optshade') { OPT.shade = OPT.shade !== true; saveOpt(); applyGfx(); renderUI(); }
   else if (a === 'optsave') { OPT.autoSave = OPT.autoSave === false; saveOpt(); renderUI(); }
   else if (a === 'optevery') { OPT.saveEvery = +arg; saveOpt(); renderUI(); }
   else if (a === 'optsavenow') { const ok = autoSave('', true); saveNote = { t: Date.now(), ok: !!ok, text: ok ? `Saved just now (${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}).` : !playing || !S.char ? 'Start or load a game first, then save.' : P.dead ? 'You cannot save while fallen.' : 'Could not save: this browser is refusing storage (private browsing can do this).' }; if (ok) msg('Game saved.', 'gold'); renderUI(); }
@@ -2456,6 +2462,8 @@ function optionsHTML() {
   <h3>Auto-loot</h3><p class="note">When on, everything a foe you slay within ${AUTO_REACH} paces was carrying (credits, materials and gear) comes straight to you. With auto-skin on, slain beasts are also skinned for trophies (pelts, fangs, horns, feathers and more) using your Survival skill, which still rises as it would by hand. Turn either off to do it yourself.</p><div class="center"><button data-act="optautoloot" class="${OPT.autoLoot === false ? '' : 'gold'}">Auto-loot: ${OPT.autoLoot === false ? 'off' : 'on'}</button><button data-act="optautoskin" class="${OPT.autoSkin === false ? '' : 'gold'}" ${OPT.autoLoot === false ? 'disabled' : ''}>Auto-skin beasts (Survival): ${OPT.autoSkin === false ? 'off' : 'on'}</button></div>
   <h3>Save files</h3><p class="note">Every character has its own save on this device. Delete one you no longer want; tap Delete twice to confirm. Deleting the character you are playing ends this game and returns you to the title screen. You can also delete saves from the title screen.</p>${saveList().map(m => `<div class="row"><div><b>${m.id === S.char?.sid ? '\u25B6 ' : ''}${esc(saveInfo(m))}</b>${m.id === S.char?.sid ? '<small>Playing now</small>' : ''}</div><div class="acts"><button data-act="delsave" data-arg="${m.id}" class="${delArm === m.id ? 'gold' : ''}">${delArm === m.id ? 'Tap again to delete' : 'Delete'}</button></div></div>`).join('') || '<p class="note">No save files yet.</p>'}
   <h3>Difficulty</h3><p class="note">${esc(DF().note)} Change it at any time; enemies around you adjust at once.</p><div class="center">${Object.entries(DIFF).map(([k, d]) => `<button data-act="optdiff" data-arg="${k}" class="${(S.diff ?? 'normal') === k ? 'gold' : ''}">${d.name}</button>`).join('')}</div>
+  <h3>Graphics</h3><p class="note">${gfx().note} If the game slows down, the picture is drawn a little softer until it catches up.</p><div class="center">${Object.entries(GFX).map(([k, q]) => `<button data-act="optgfx" data-arg="${k}" class="${gfx() === q ? 'gold' : ''}">${q.name}</button>`).join('')}</div>
+  <p class="note">Soft shading darkens corners, the ground under cars and places where things meet. It costs some speed, so it is off unless you turn it on.</p><div class="center"><button data-act="optshade" class="${OPT.shade === true ? 'gold' : ''}">Soft shading: ${OPT.shade === true ? 'on' : 'off'}</button></div>
   <h3>View</h3><p class="note">See through your own eyes, or from behind your shoulders.${TOUCH ? '' : ' V also switches, and so does the controller\'s view button.'}</p><div class="center"><button data-act="optview" data-arg="1" class="${!S.third ? 'gold' : ''}">First person</button><button data-act="optview" data-arg="3" class="${S.third ? 'gold' : ''}">Third person</button></div>
   <h3>Touch controls</h3><p class="note">Change how the on-screen controls look and where they sit. ${TOUCH ? '' : 'They show on touch screens; you can still arrange them here.'}</p>
   <div class="optrow"><span>Opacity</span><input type="range" id="o_opa" min="0.15" max="1" step="0.05" value="${OPT.tOpacity}"><b id="o_opav">${Math.round(OPT.tOpacity * 100)}%</b></div>
@@ -4131,7 +4139,7 @@ function updateWorld(dt) {
   if (!dun && (fogT -= dt) <= 0) { fogT = 0.4; revealFog(P.pos.x, P.pos.z); }
   const h0 = S.hour; S.hour = (S.hour + dt * (24 / 720)) % 24; if (S.hour < h0) { S.days = (S.days || 0) + 1; regrow(); }
   rig.setHour(S.hour); rig.follow(P.pos);
-  if (dun) { scene.environment = null; rig.sun.intensity = 0; rig.hemi.intensity = 1.0; rig.hemi.color.set(0xa8a0a0); scene.fog.color.set(dun.B.look.fog); scene.fog.density = 0.03; rig.sky.visible = rig.clouds.visible = rig.stars.visible = false; water.visible = false; handLight.position.set(P.pos.x, P.pos.y + 2.2, P.pos.z); handLight.intensity = 70;
+  if (dun) { scene.environment = null; rig.sun.intensity = 0; rig.hemi.intensity = 1.0; rig.hemi.color.set(0xa8a0a0); scene.fog.color.set(dun.B.look.fog); scene.fog.density = 0.03; rig.sky.visible = rig.clouds.visible = rig.stars.visible = false; water.visible = false; handLight.position.set(P.pos.x - Math.sin(S.yaw) * 2.6, P.pos.y + 2.4, P.pos.z - Math.cos(S.yaw) * 2.6); /* ahead of you, so your own arm is not bleached */ handLight.intensity = 70;
     if ((dunLT -= dt) <= 0) { dunLT = 0.4; dun.B.torches.map(t => [t, t.distanceToSquared(P.pos)]).sort((a, b) => a[1] - b[1]).slice(0, 4).forEach(([t], i) => { torchLights[i].position.copy(t); torchLights[i].intensity = dun.arena ? 55 : dun.bld ? 16 : 60; }); } }
   else { if (!scene.environment) scene.environment = envTex; scene.fog.density = 0.0014; rig.sky.visible = rig.clouds.visible = rig.stars.visible = true; water.visible = true; }
   updateWeather(dt);
@@ -4142,7 +4150,7 @@ function updateWorld(dt) {
   for (const o of WD.places.live.values()) { if (o.flame) o.flame.scale.y = 1 + Math.sin(elapsed * 11 + o.p.x) * 0.15; if (o.orb) o.orb.rotation.y += dt; }
   for (const T of WD.townPlans) if (T.flame) T.flame.scale.y = 1 + Math.sin(elapsed * 10 + T.T.x) * 0.15;
   water.material.normalMap.offset.set(elapsed * 0.01, elapsed * 0.006);
-  if (Math.hypot(P.pos.x - lastGrass.x, P.pos.z - lastGrass.y) > 6) { lastGrass.set(P.pos.x, P.pos.z); grass.place(P.pos.x, P.pos.z, TOUCH ? 30 : 42, H, grassOk, TOUCH ? 0.8 : 0.6, grassTint); }
+  if (Math.hypot(P.pos.x - lastGrass.x, P.pos.z - lastGrass.y) > 6) { lastGrass.set(P.pos.x, P.pos.z); grass.place(P.pos.x, P.pos.z, (TOUCH ? 30 : 42) * gfx().grass, H, grassOk, TOUCH ? 0.8 : 0.6, grassTint); }
   grass.tick(elapsed);
   for (const f of [WD.fire, ...(WD.fires || [])]) { f.light.intensity = 16 + Math.sin(elapsed * 13) * 3 + Math.sin(elapsed * 7.3) * 2; f.flame.scale.y = 1 + Math.sin(elapsed * 11) * 0.12; }
   const fern = WD.plants.types.fernflower; if (fern) for (const im of fern) im.visible = rig.dayF < 0.35;
@@ -4269,6 +4277,36 @@ window.claude?.hot?.snapshot?.(snapshot);
 
 // Behind the title screen the camera drifts over the rooftops at dusk.
 function titleCam(dt) { if (!$('create').hidden) return; elapsed += dt; const h = S.hour, a = elapsed * 0.02 + 0.6, y = H(P.pos.x, P.pos.z) + 58; S.hour = 18.4; camera.position.set(P.pos.x + Math.cos(a) * 26, y + Math.sin(elapsed * 0.07) * 4, P.pos.z + Math.sin(a) * 26); camera.rotation.set(-0.1, -a + 2.2, 0, 'YXZ'); if (body) body.visible = false; fpGroup.visible = false; updateWorld(0); rig.setHour(S.hour); S.hour = h; }
+// ---------- graphics quality ----------
+// ratio: how sharp the picture is; aa: edge smoothing; fig: metres at which people and creatures switch to simple stand-ins.
+const GFX = {
+  low: { name: 'Low', note: 'A softer picture, simpler shadows and less grass. For older phones and laptops.', ratio: TOUCH ? 0.7 : 0.75, aa: 2, shadow: 1024, glow: 0.5, fig: 20, grass: 0.6 },
+  medium: { name: 'Medium', note: 'A balance of looks and speed.', ratio: 1, aa: 4, shadow: 2048, glow: 0.75, fig: 30, grass: 0.85 },
+  high: { name: 'High', note: 'The sharpest picture, with full detail kept further away.', ratio: 1.5, aa: 4, shadow: 2048, glow: 1, fig: 42, grass: 1 },
+};
+function gfx() { return GFX[OPT.gfx] || GFX[TOUCH ? 'medium' : 'high']; }
+let resK = 1, figT = 0;
+// Keep the game moving: when frames take too long the picture is drawn a little smaller and stretched to fit, and it
+// sharpens again once there is time to spare. If drawing smaller does not help (the device caps its own speed), it goes back.
+const pace = { sum: 0, n: 0, slow: 0, fast: 0, was: 0, until: 0, wait: 8, last: 0 };
+const ratioNow = () => Math.min(devicePixelRatio, gfx().ratio);
+function setRes(k) { resK = k; post.setRatio(ratioNow() * k); }
+function applyGfx() {
+  const q = gfx(), sh = rig.sun.shadow; Object.assign(pace, { sum: 0, n: 0, slow: 0, fast: 0, was: 0, until: 0, wait: 8 });
+  renderer.setPixelRatio(ratioNow()); post.main.set(q.aa, OPT.shade === true); post.glowSize(q.glow); setRes(1);
+  if (sh.mapSize.x !== q.shadow) { sh.mapSize.set(q.shadow, q.shadow); sh.map?.dispose(); sh.map = null; }
+  lastGrass.set(1e9, 1e9);
+}
+function steady(now = performance.now()) {
+  const p = pace, d = now - p.last; p.last = now; if (d > 250 || d <= 0 || document.hidden) return; p.sum += d; p.n++; if (p.sum < 1000) return;
+  const ms = p.sum / p.n; p.sum = p.n = 0; if (now < p.until) return;
+  if (p.was) { if (ms > p.was * 0.94) { setRes(Math.min(1, resK / 0.84)); p.until = now + 60000; } p.was = 0; return; }
+  if (ms > 26) { p.fast = 0; if (++p.slow >= 2 && resK > 0.55) { p.slow = 0; p.was = ms; p.wait = Math.min(90, p.wait * 1.5); setRes(resK * 0.84); } }
+  else { p.slow = 0; if (ms < 18.5 && resK < 1) { if (++p.fast >= p.wait) { p.fast = 0; setRes(Math.min(1, resK / 0.84)); } } else p.fast = 0; }
+}
+function swapFigures(n) { const by = new Map(enemies.map(e => [e.mesh, e.key])); figures(scene, camera, gfx().fig, ch => by.get(ch), new Set([body]), n, m => M.animate(m, 0, { speed: 0 })); }
+function draw() { const t = performance.now(); if (t - figT > 100) { figT = t; swapFigures(1); } post.composer.render(); }
+applyGfx();
 // ---------- loop ----------
 const clock = new THREE.Clock();
 function frame() {
@@ -4277,7 +4315,7 @@ function frame() {
   if (playing && C() && !paused && !uiOpen && !mapOpen && !P.dead) { elapsed += dt; S.playT = (S.playT ?? 0) + dt; saveT += dt; if ((saveT > (OPT.saveEvery ?? 3) * 60 || (pendSave && P.combatT <= 0)) && !inCombat()) autoSave(pendSave || ''); const mf = updatePlayer(dt); updateEnemies(dt); updateShots(dt); updateRunes(dt); updateLock(dt); updateCamera(mf, dt); updateWorld(dt); }
   else if (cine) { elapsed += dt; updateCine(dt); updateWorld(0); }
   else if (!playing) titleCam(dt);
-  hud(dt); post.composer.render();
+  hud(dt); steady(); draw();
 }
 // ---------- opening cutscene: why you are here ----------
 let cine = null;
@@ -4388,7 +4426,7 @@ function start(data) {
   tl.onclick = () => { $('keysbox').hidden = true; kb.classList.remove('on'); tab(tl.classList.contains('on') ? null : 'load'); }; tab(null);
   to.onclick = () => { $('title').hidden = true; openSheet('Options'); }; if (!resumed) { WD.stream.setPicked(S.picked); WD.stream.setMined(veinMined); }
   rig.setHour(S.hour); rig.follow(P.pos);
-  grass.place(P.pos.x, P.pos.z, TOUCH ? 30 : 42, H, grassOk, TOUCH ? 0.8 : 0.6, grassTint); lastGrass.set(P.pos.x, P.pos.z);
+  grass.place(P.pos.x, P.pos.z, (TOUCH ? 30 : 42) * gfx().grass, H, grassOk, TOUCH ? 0.8 : 0.6, grassTint); lastGrass.set(P.pos.x, P.pos.z);
   const btn = $('play'); btn.disabled = false; btn.textContent = resumed ? 'Continue' : 'New Game';
   try { if (sessionStorage.getItem('hcm_go') === '1') { sessionStorage.removeItem('hcm_go'); if (resumed) setTimeout(() => btn.click(), 50); } } catch (_) {}
   $('load').textContent = TOUCH ? 'Touch controls are on. Play with your phone sideways.' : 'Keyboard and mouse. Sound plays after you click.';
@@ -4413,10 +4451,10 @@ function start(data) {
 }
 window.CYU = CY.uni;
 window.__game = { get dun() { return dun; }, enemies, hitEnemy, H, camera, THREE, S, P, TW, CT, ENEMIES, tqStart, tqReward, dialog, talk, S_reset: () => restore, questOpts, ending, sites, questTarget, questText, holdE, jobsTick, playCine, get cine() { return cine; }, snapshot, restore, openCraft, openTrade, wrecks: () => liveCars, startJob, endJob, enterCar, exitCar, newCar, updateDrive, garageAct, fitImplant, hackMachine, placeCharge, hotwire, curbNear, hackCam, allies, CHARGES, liveCars, enterDungeon, exitDungeon, nearestUse, hookOn, hookOff, PEDS, updatePlayer, updateCamera, CY, W, get WD() { return WD; }, RG, stepCine: dt => { if (cine) { updateCine(dt); if (cine) updateWorld(0); post.composer.render(); } }, playCine, get cine() { return cine; }, placeAtHome, homeTown, OPT, saveOpt, applyTouch, darkRen, lightRen, playerPath, followOpts, retList, retDay, followerTalk, lightOpts, rivalUpdate, rivalOf, renownHTML, mark, compAlign, darkCheck, darkOpts, darkCoronation, darkTitle, darkK, crownCheck, crownOpts, coronation, crownRenown, royalTitle, repHTML, ENEMIES, SND, get actx() { return actx; }, audioOn, surfaceAt, capFighter, capSeize, capFree, capOpts, pensTalk, captiveTalk, capDay, kidDay, kidHome, kidChoices, updateKidnap, outlawOpts, lordPetition, lordReport, lordDay, lordOpts, stewardOf, outlawUpdate, lovedOnes, famous, isCaptive, tqReward, kill, questOpts, npcTalk, famOpts, famWed, famAddKid, updateFamily, get famM() { return famM; }, siegeOpts, siegeEnd, updateSiege, siegeOk, wornArmor, get body() { return body; }, priceBuy, priceSell, get uiOpen() { return uiOpen; }, CARAVANS, caravanTalk, caravanAt, GUARDS, updateGuards, guardHome, watchAsk, COMPANIONS, compDef, compRecruitTalk, compKill, spawnCompanion, tryTame, tameable, addCrime, addRep, repOf, townAt, updateWatch, jail, enterArena, arenaTalk, updateArena, updateWeather, wxNow, wxMul, get compStand() { return compStand; }, rescaleEnemies, removeEnemy, skillNow, wildHerds, get TMARKS() { return TMARKS; }, buildMarks, readMark, updateMarks, autoSave, activatePOI, inCombat, reset, rally, warbandOpts, safeNear, get pendSave() { return pendSave; }, enterBuilding, openHouseChest, mineVein, chopTree, setGem, combineGems, fuseGems, tryLock, lockChance, spellCost, detectRange, sightK, chestLoot, openDungeonChest, gemCap, addMat, spellCD, get dunB() { return dun && dun.B; }, godProgress, hitEnemy, killXp, lvlNeed: SK.lvlNeed, talkGod2: s => talkGod(s), questOpts, fetchItem, pickpocket, gconOpts, gconNew, gconCheck, npcTalk2: npcTalk, snapshot, restore, questText, questTarget, ending, dungeonCleared, poiCleared, bountyOpts, mapHits: () => mapHits, drawMap, enterDungeon, exitDungeon, fastTravel, updatePOIs, live, CT, RG, W, canOffer, tqStart, toggleMap, get dun() { return dun; }, renderer, post, scene, TW, AL, IT, SPELLS, gearStats, equip, unequip, talk, npcTalk, tqReward, useBrew, brewNow, taste, buy, openTrade, shopStock, harvestPlant, applyEffect, setSel: v => (brewSel = v), allies, rig, THREE, S, P, enemies, H, VIL, BAR, RING, WD, camera, attack, cast, interact, quick, hitEnemy, kill, lootCorpse, corpses, openCraft, openSheet, openLevel, forge, startCharacter, begin, talkGod, closeUI, derived: () => (D = derived()),
-  pollPad, runes, toggleLock, switchLock, lockState: () => lockT, spawn, weaponDamage, hurtPlayer, reset, setD: () => (D = derived()), DIFF, IT, SPELLS, cast, openSheet, step: (dt, r = false) => { elapsed += dt; const mf = updatePlayer(dt); updateEnemies(dt); updateShots(dt); updateRunes(dt); updateLock(dt); updateCamera(mf, dt); updateWorld(dt); if (r) { hud(dt); post.composer.render(); } }, render: () => post.composer.render(), msg };
+  pollPad, runes, toggleLock, switchLock, lockState: () => lockT, spawn, weaponDamage, hurtPlayer, reset, setD: () => (D = derived()), DIFF, IT, SPELLS, cast, openSheet, step: (dt, r = false) => { elapsed += dt; const mf = updatePlayer(dt); updateEnemies(dt); updateShots(dt); updateRunes(dt); updateLock(dt); updateCamera(mf, dt); updateWorld(dt); if (r) { hud(dt); draw(); } }, render: () => draw(), post, renderer, rig, figs: (n = 1) => swapFigures(n), gfx, applyGfx, OPT, steady, pace, get resK() { return resK; }, msg };
 window.claude?.hot?.ready ? window.claude.hot.ready(start) : start(window.claude?.hot?.data ?? {});
 Object.assign(window.__game, { curioFound, curioCount, curioPrize, CU, curioInit, curioUpdate, curioUse, henHit, hensNow: () => hens, rabbitNow: () => rabbitE, packList, packSpot, questPacks, packTarget, giverAt, skillNow, hurtPlayer, nearestUse, trickNow, tmOre, tmSupply, tmGem, transmuteHTML, hideBody, frisk, gearSell, isHot, lastStandP, allyDmgK, allyHurtK, craftPay, keepP, craftB, trackPrints, trackNow: () => trackTgt, detectRange, SPELLS, staffCast, staffCasts, castNow, cast, mineVein, mineRock, crackGeode, grindGem, dustGem, cutGem, cutCost, smRank, wmRank, emPct, primOK, noteBoss, elemBonus, invShow, invTabs, masteryHTML, dustHTML, cutHTML, ENEMIES, WD, get inv() { return inv; }, set inv(v) { inv = v; }, SK, IT, weaponDamage, power, equipOff, offHand, offMult, mainDualMult, atkTime, mast, mastText, seeThrough, disguiseCheck, sabotageTarget, sabotageCamp, spawn, gearStats, SV, setHandWeapon, attack, skillNow, gearStatText, get D() { return D; } });
 Object.assign(window.__game, { begin, creation, startCharacter, castNow, reload, throwNade, nextLoad, useLoad, fireGun, openUI, closeUI, C, W_, eslot: k => { S.sel = k; }, summonDrone, CRAFT_TABS, setUiTab: (t, k) => { uiTab = t; if (k) craftKind = k; }, renderUI: typeof renderUI === 'function' ? renderUI : null });
 Object.assign(window.__game, { rayHits, elemUnlock: () => { S.bossEl = Object.fromEntries(EKEY.map(k => [k, 1])); } });
 Object.assign(window.__game, { equip, demoK, GN, attack, fireGun, castNow, weaponDamage, derived: () => D, drink, explode, nadeShot, hackKiosk: typeof hackKiosk === 'function' ? hackKiosk : null });
-Object.assign(window.__game, { shots, setUiTab: t => { uiTab = t; } });
+Object.assign(window.__game, { M, shots, setUiTab: t => { uiTab = t; } });
