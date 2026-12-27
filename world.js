@@ -567,7 +567,7 @@ export function makePlaces(scene) {
         if (d < 500 && !has) { const g = poiDecor(p); scene.add(g); const o = { p, g, chest: g.userData.chest, cam: g.userData.cam, door: g.userData.door, flame: g.userData.flame, orb: g.userData.orb, circles: [] };
           if (o.chest) addCircle(o.chest.position.x, o.chest.position.z, 0.7, o.circles); if (p.kind === 'tower') addCircle(p.x, p.z, 3.8, o.circles); if (p.kind === 'shrine') addCircle(p.x, p.z, 1.7, o.circles);
           live.set(p.id, o); }
-        else if (d > 620 && has) { scene.remove(has.g); removeCircles(has.circles); live.delete(p.id); } }
+        else if (d > 620 && has) { scene.remove(has.g); has.g.traverse(o => { if (o.isInstancedMesh) o.dispose(); o.geometry?.dispose(); }); removeCircles(has.circles); live.delete(p.id); } }
     },
   };
 }
